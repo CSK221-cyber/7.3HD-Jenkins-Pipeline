@@ -1,0 +1,84 @@
+pipeline {
+  agent any
+
+  environment {
+    SONARQUBE = 'SonarQubeServer' // Jenkins configured SonarQube server
+    SNYK_TOKEN = credentials('snyk-api-token') // Jenkins credential
+    DEPLOY_USER = 'deployuser'
+    DEPLOY_HOST_STAGING = 'staging.server.com'
+    DEPLOY_HOST_PRODUCTION = 'production.server.com'
+    APP_DIR = '/var/www/my-node-app'
+  }
+
+  stages {
+    stage('Checkout') {
+      steps {
+        checkout scm
+      }
+    }
+
+    stage('Build') {
+      steps {
+        sh 'npm install'
+        sh 'npm run build'  // optional if you have a build step
+      }
+    }
+
+    stage('Test') {
+      steps {
+        sh 'npm test -- --ci --reporters=default --reporters=jest-junit'
+      }
+      post {
+        always {
+          junit '**/test-results/junit.xml'
+        }
+      }
+    }
+
+    stage('Code Quality') {
+      steps {
+        withSonarQubeEnv(SONARQUBE) {
+          sh 'sonar-scanner -Dsonar.projectKey=my-node-project'
+        }
+      }
+    }
+
+    stage('Security') {
+      steps {
+        sh 'snyk test --severity-threshold=high'
+      }
+    }
+
+    stage('Deploy to Staging') {
+      steps {
+        script {
+          // Copy files via SCP and restart the server via SSH
+          sh """
+          scp -r ./ $DEPLOY_USER@$DEPLOY_HOST_STAGING:$APP_DIR
+          ssh $DEPLOY_USER@$DEPLOY_HOST_STAGING 'pm2 restart my-node-app || pm2 start app.js --name my-node-app'
+          """
+        }
+      }
+    }
+
+    stage('Release to Production') {
+      steps {
+        script {
+          input message: 'Approve deployment to production?'
+          sh """
+          scp -r ./ $DEPLOY_USER@$DEPLOY_HOST_PRODUCTION:$APP_DIR
+          ssh $DEPLOY_USER@$DEPLOY_HOST_PRODUCTION 'pm2 restart my-node-app || pm2 start app.js --name my-node-app'
+          git tag -a v${BUILD_NUMBER} -m 'Release v${BUILD_NUMBER}'
+          git push origin v${BUILD_NUMBER}
+          """
+        }
+      }
+    }
+
+    stage('Monitoring') {
+      steps {
+        echo 'Monitoring assumed configured externally with Datadog/New Relic agents.'
+      }
+    }
+  }
+}
